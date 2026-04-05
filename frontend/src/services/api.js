@@ -25,6 +25,9 @@ export const uploadDocument = (formData) =>
   });
 export const getCurrentChunk = (id) => api.get(`/documents/${id}/current`);
 export const markAsRead = (id) => api.post(`/documents/${id}/mark-read`);
+export const prevChunk = (id) => api.post(`/documents/${id}/prev`);
+export const deleteDocument = (id) => api.delete(`/documents/${id}`);
+export const retrySummary = (id) => api.post(`/documents/${id}/retry-summary`);
 export const getProgress = (id) => api.get(`/documents/${id}/progress`);
 
 export default api;

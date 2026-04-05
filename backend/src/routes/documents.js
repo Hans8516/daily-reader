@@ -5,7 +5,7 @@ const fs = require('fs');
 const prisma = require('../db/prisma');
 const authMiddleware = require('../middleware/auth');
 const { extractAndChunk } = require('../services/pdfService');
-const { summarizeDocument } = require('../services/summaryService');
+const { triggerForDocument, retryFailed } = require('../services/summaryService');
 
 const router = express.Router();
 
@@ -75,16 +75,11 @@ router.post('/upload', upload.single('pdf'), async (req, res) => {
       },
     });
 
-    // Kick off async summarization (does not block response)
-    summarizeDocument(document.id).catch(err =>
-      console.error(`[upload] summarization error for doc ${document.id}:`, err)
-    );
-
     res.status(201).json({
       id: document.id,
       title: document.title,
       totalChunks: document.totalChunks,
-      message: 'PDF uploaded. Summarization running in background.',
+      message: 'PDF uploaded and chunked. Summary will be generated when you start reading.',
     });
   } catch (err) {
     console.error('[documents/upload]', err);
@@ -142,6 +137,10 @@ router.get('/:id/current', async (req, res) => {
       return res.json({ finished: true, totalChunks: document.totalChunks });
     }
 
+    // Lazy summarization — trigger now and pre-fetch next chunk
+    // This awaits the current chunk's summary before responding
+    await triggerForDocument(documentId, currentIndex);
+
     const chunk = await prisma.chunk.findFirst({
       where: { documentId, orderIndex: currentIndex },
     });
@@ -157,6 +156,7 @@ router.get('/:id/current', async (req, res) => {
       chunkText: chunk.chunkText,
       summary: chunk.summary,
       isSummarized: chunk.isSummarized,
+      summaryFailed: chunk.summaryFailed,
       finished: false,
     });
   } catch (err) {
@@ -228,6 +228,91 @@ router.get('/:id/progress', async (req, res) => {
   } catch (err) {
     console.error('[documents/progress]', err);
     res.status(500).json({ error: 'Failed to fetch progress' });
+  }
+});
+
+// POST /api/documents/:id/prev — go back one chunk (un-read)
+router.post('/:id/prev', async (req, res) => {
+  const documentId = parseInt(req.params.id);
+
+  try {
+    const document = await prisma.document.findFirst({
+      where: { id: documentId, userId: req.user.id },
+    });
+
+    if (!document) {
+      return res.status(404).json({ error: 'Document not found' });
+    }
+
+    const progress = await prisma.progress.findUnique({ where: { documentId } });
+    const currentIndex = progress?.currentIndex ?? 0;
+
+    if (currentIndex === 0) {
+      return res.json({ currentIndex: 0, totalChunks: document.totalChunks, atStart: true });
+    }
+
+    const prevIndex = currentIndex - 1;
+    await prisma.progress.update({
+      where: { documentId },
+      data: { currentIndex: prevIndex },
+    });
+
+    res.json({ currentIndex: prevIndex, totalChunks: document.totalChunks, atStart: prevIndex === 0 });
+  } catch (err) {
+    console.error('[documents/prev]', err);
+    res.status(500).json({ error: 'Failed to go back' });
+  }
+});
+
+// DELETE /api/documents/:id — delete a document and its file
+router.delete('/:id', async (req, res) => {
+  const documentId = parseInt(req.params.id);
+
+  try {
+    const document = await prisma.document.findFirst({
+      where: { id: documentId, userId: req.user.id },
+    });
+
+    if (!document) {
+      return res.status(404).json({ error: 'Document not found' });
+    }
+
+    // Delete file from disk
+    if (fs.existsSync(document.filepath)) {
+      fs.unlinkSync(document.filepath);
+    }
+
+    // Cascade deletes chunks + progress via Prisma relations
+    await prisma.document.delete({ where: { id: documentId } });
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error('[documents/delete]', err);
+    res.status(500).json({ error: 'Failed to delete document' });
+  }
+});
+
+// POST /api/documents/:id/retry-summary — retry failed summarizations
+router.post('/:id/retry-summary', async (req, res) => {
+  const documentId = parseInt(req.params.id);
+
+  try {
+    const document = await prisma.document.findFirst({
+      where: { id: documentId, userId: req.user.id },
+    });
+
+    if (!document) {
+      return res.status(404).json({ error: 'Document not found' });
+    }
+
+    retryFailed(documentId).catch(err =>
+      console.error(`[retry-summary] error for doc ${documentId}:`, err)
+    );
+
+    res.json({ message: 'Retry started' });
+  } catch (err) {
+    console.error('[documents/retry-summary]', err);
+    res.status(500).json({ error: 'Failed to start retry' });
   }
 });
 

@@ -39,7 +39,8 @@ model Chunk {
   chunkText    String   @db.Text
   summary      String?  @db.Text
   orderIndex   Int
-  isSummarized Boolean  @default(false)
+  isSummarized  Boolean  @default(false)
+  summaryFailed Boolean  @default(false)
 
   @@index([documentId, orderIndex])
 }

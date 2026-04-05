@@ -1,26 +1,16 @@
 const prisma = require('../db/prisma');
 
 const OLLAMA_URL = process.env.OLLAMA_URL || 'http://localhost:11434';
-const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'gemma3:4b';
+const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'gemma4:latest';
 
-async function summarizeText(chunkText) {
-  const prompt = `Summarize the following text into 5-8 concise bullet points.
-Retain key ideas, include examples if present, avoid oversimplification.
-Output ONLY the bullet points, each starting with "• ".
+// In-progress set to prevent double-summarization of the same chunk
+const inProgress = new Set();
 
-Text:
-${chunkText}
-
-Summary:`;
-
+async function callOllama(prompt) {
   const response = await fetch(`${OLLAMA_URL}/api/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: OLLAMA_MODEL,
-      prompt,
-      stream: false,
-    }),
+    body: JSON.stringify({ model: OLLAMA_MODEL, prompt, stream: false }),
   });
 
   if (!response.ok) {
@@ -31,30 +21,105 @@ Summary:`;
   return data.response.trim();
 }
 
-// Runs async after upload — processes chunks sequentially and updates DB
-async function summarizeDocument(documentId) {
+// Summarize a single chunk, using the previous chunk's summary as rolling context
+async function summarizeChunk(chunkId) {
+  if (inProgress.has(chunkId)) return; // already running
+  inProgress.add(chunkId);
+
+  try {
+    const chunk = await prisma.chunk.findUnique({ where: { id: chunkId } });
+    if (!chunk || chunk.isSummarized) return;
+
+    // Fetch previous chunk's summary for rolling context
+    let contextSection = '';
+    if (chunk.orderIndex > 0) {
+      const prevChunk = await prisma.chunk.findFirst({
+        where: { documentId: chunk.documentId, orderIndex: chunk.orderIndex - 1 },
+        select: { summary: true, isSummarized: true },
+      });
+      if (prevChunk?.isSummarized && prevChunk.summary) {
+        contextSection = `Context from the previous section (for continuity, do not re-summarize):
+${prevChunk.summary}
+
+---
+`;
+      }
+    }
+
+    const prompt = `You are summarizing a section of a document for a reader who wants to retain ~50% of the detail.
+${contextSection}Now summarize the following section. Write a dense, flowing summary that:
+- Retains key arguments, facts, examples, and conclusions
+- Preserves about half the original content's depth (not shallow bullets)
+- Uses 4-6 concise bullet points, each 1-3 sentences
+- References prior context naturally if relevant (e.g. "Building on the previous point...")
+- Each bullet starts with "• "
+
+Section to summarize:
+${chunk.chunkText}
+
+Summary:`;
+
+    const summary = await callOllama(prompt);
+
+    await prisma.chunk.update({
+      where: { id: chunkId },
+      data: { summary, isSummarized: true, summaryFailed: false },
+    });
+
+    console.log(`[summarize] Chunk ${chunk.orderIndex} (doc ${chunk.documentId}) done`);
+  } catch (err) {
+    console.error(`[summarize] Chunk ${chunkId} failed:`, err.message);
+    await prisma.chunk.update({
+      where: { id: chunkId },
+      data: { summaryFailed: true },
+    });
+  } finally {
+    inProgress.delete(chunkId);
+  }
+}
+
+// Trigger summarization for the current chunk (lazy, on view)
+// and pre-summarize the next chunk in background
+async function triggerForDocument(documentId, currentIndex) {
   const chunks = await prisma.chunk.findMany({
-    where: { documentId, isSummarized: false },
+    where: {
+      documentId,
+      orderIndex: { in: [currentIndex, currentIndex + 1] },
+    },
+    select: { id: true, orderIndex: true, isSummarized: true, summaryFailed: true },
+  });
+
+  const current = chunks.find(c => c.orderIndex === currentIndex);
+  const next = chunks.find(c => c.orderIndex === currentIndex + 1);
+
+  // Summarize current chunk — awaited so caller knows when it's done
+  if (current && !current.isSummarized) {
+    await summarizeChunk(current.id);
+  }
+
+  // Pre-summarize next chunk in background (don't await)
+  if (next && !next.isSummarized && !inProgress.has(next.id)) {
+    summarizeChunk(next.id).catch(err =>
+      console.error(`[summarize] Pre-fetch next chunk failed:`, err.message)
+    );
+  }
+}
+
+// Retry all failed chunks for a document
+async function retryFailed(documentId) {
+  const failed = await prisma.chunk.findMany({
+    where: { documentId, summaryFailed: true },
     orderBy: { orderIndex: 'asc' },
   });
 
-  console.log(`[summarize] Starting summarization for document ${documentId} — ${chunks.length} chunks`);
+  await prisma.chunk.updateMany({
+    where: { documentId, summaryFailed: true },
+    data: { summaryFailed: false },
+  });
 
-  for (const chunk of chunks) {
-    try {
-      const summary = await summarizeText(chunk.chunkText);
-      await prisma.chunk.update({
-        where: { id: chunk.id },
-        data: { summary, isSummarized: true },
-      });
-      console.log(`[summarize] Chunk ${chunk.orderIndex + 1}/${chunks.length} done`);
-    } catch (err) {
-      console.error(`[summarize] Failed chunk ${chunk.id}:`, err.message);
-      // Continue with remaining chunks even if one fails
-    }
+  for (const chunk of failed) {
+    await summarizeChunk(chunk.id);
   }
-
-  console.log(`[summarize] Document ${documentId} summarization complete`);
 }
 
-module.exports = { summarizeDocument, summarizeText };
+module.exports = { summarizeChunk, triggerForDocument, retryFailed };

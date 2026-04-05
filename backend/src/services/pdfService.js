@@ -1,7 +1,7 @@
 const pdfParse = require('pdf-parse');
 const fs = require('fs');
 
-const TARGET_WORDS_PER_CHUNK = 700;
+const TARGET_WORDS_PER_CHUNK = 1500; // ~5 pages
 
 function countWords(text) {
   return text.trim().split(/\s+/).filter(Boolean).length;

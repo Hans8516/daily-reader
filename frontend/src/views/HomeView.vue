@@ -38,26 +38,39 @@
       <div
         v-for="doc in documents"
         :key="doc.id"
-        @click="$router.push(`/reader/${doc.id}`)"
-        class="bg-white border border-gray-200 rounded-2xl p-5 cursor-pointer hover:border-gray-400 transition-all"
+        class="bg-white border border-gray-200 rounded-2xl p-5 hover:border-gray-400 transition-all"
       >
         <div class="flex items-start justify-between gap-4">
-          <div class="flex-1 min-w-0">
+          <div
+            class="flex-1 min-w-0 cursor-pointer"
+            @click="$router.push(`/reader/${doc.id}`)"
+          >
             <p class="font-semibold text-gray-900 truncate">{{ doc.title }}</p>
             <p class="text-xs text-gray-400 mt-0.5">{{ formatDate(doc.createdAt) }}</p>
           </div>
-          <span
-            v-if="doc.isComplete"
-            class="shrink-0 text-xs bg-green-100 text-green-700 font-medium px-2 py-0.5 rounded-full"
-          >
-            Complete
-          </span>
-          <span
-            v-else
-            class="shrink-0 text-xs bg-blue-100 text-blue-700 font-medium px-2 py-0.5 rounded-full"
-          >
-            {{ doc.currentIndex }}/{{ doc.totalChunks }}
-          </span>
+          <div class="flex items-center gap-2 shrink-0">
+            <span
+              v-if="doc.isComplete"
+              class="text-xs bg-green-100 text-green-700 font-medium px-2 py-0.5 rounded-full"
+            >
+              Complete
+            </span>
+            <span
+              v-else
+              class="text-xs bg-blue-100 text-blue-700 font-medium px-2 py-0.5 rounded-full"
+            >
+              {{ doc.currentIndex }}/{{ doc.totalChunks }}
+            </span>
+            <button
+              @click.stop="handleDelete(doc)"
+              :disabled="deleting === doc.id"
+              class="text-gray-300 hover:text-red-500 transition-colors p-1 rounded"
+              title="Delete document"
+            >
+              <span v-if="deleting === doc.id" class="text-xs">...</span>
+              <span v-else>🗑</span>
+            </button>
+          </div>
         </div>
 
         <!-- Progress bar -->
@@ -71,11 +84,12 @@
 import { ref, onMounted } from 'vue';
 import UploadPDF from '../components/UploadPDF.vue';
 import ProgressBar from '../components/ProgressBar.vue';
-import { getDocuments } from '../services/api.js';
+import { getDocuments, deleteDocument } from '../services/api.js';
 
 const documents = ref([]);
 const loading = ref(true);
 const showUpload = ref(false);
+const deleting = ref(null);
 
 async function fetchDocuments() {
   loading.value = true;
@@ -90,6 +104,17 @@ async function fetchDocuments() {
 function onUploaded() {
   showUpload.value = false;
   fetchDocuments();
+}
+
+async function handleDelete(doc) {
+  if (!confirm(`Delete "${doc.title}"? This cannot be undone.`)) return;
+  deleting.value = doc.id;
+  try {
+    await deleteDocument(doc.id);
+    documents.value = documents.value.filter(d => d.id !== doc.id);
+  } finally {
+    deleting.value = null;
+  }
 }
 
 function formatDate(dateStr) {
