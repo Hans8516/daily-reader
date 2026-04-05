@@ -7,18 +7,26 @@ const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'gemma4:latest';
 const inProgress = new Set();
 
 async function callOllama(prompt) {
-  const response = await fetch(`${OLLAMA_URL}/api/generate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: OLLAMA_MODEL, prompt, stream: false }),
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5 * 60 * 1000); // 5 min timeout
 
-  if (!response.ok) {
-    throw new Error(`Ollama request failed: ${response.status} ${response.statusText}`);
+  try {
+    const response = await fetch(`${OLLAMA_URL}/api/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: OLLAMA_MODEL, prompt, stream: false }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      throw new Error(`Ollama request failed: ${response.status} ${response.statusText}`);
+    }
+
+    const data = await response.json();
+    return data.response.trim();
+  } finally {
+    clearTimeout(timeout);
   }
-
-  const data = await response.json();
-  return data.response.trim();
 }
 
 // Summarize a single chunk, using the previous chunk's summary as rolling context
@@ -27,8 +35,11 @@ async function summarizeChunk(chunkId) {
   inProgress.add(chunkId);
 
   try {
-    const chunk = await prisma.chunk.findUnique({ where: { id: chunkId } });
-    if (!chunk || chunk.isSummarized) return;
+    const chunk = await prisma.chunk.findUnique({
+      where: { id: chunkId },
+      include: { document: { select: { id: true } } },
+    });
+    if (!chunk || chunk.isSummarized || !chunk.document) return;
 
     // Fetch previous chunk's summary for rolling context
     let contextSection = '';
@@ -61,7 +72,7 @@ Summary:`;
 
     const summary = await callOllama(prompt);
 
-    await prisma.chunk.update({
+    await prisma.chunk.updateMany({
       where: { id: chunkId },
       data: { summary, isSummarized: true, summaryFailed: false },
     });
@@ -69,7 +80,7 @@ Summary:`;
     console.log(`[summarize] Chunk ${chunk.orderIndex} (doc ${chunk.documentId}) done`);
   } catch (err) {
     console.error(`[summarize] Chunk ${chunkId} failed:`, err.message);
-    await prisma.chunk.update({
+    await prisma.chunk.updateMany({
       where: { id: chunkId },
       data: { summaryFailed: true },
     });

@@ -137,9 +137,12 @@ router.get('/:id/current', async (req, res) => {
       return res.json({ finished: true, totalChunks: document.totalChunks });
     }
 
-    // Lazy summarization — trigger now and pre-fetch next chunk
-    // This awaits the current chunk's summary before responding
-    await triggerForDocument(documentId, currentIndex);
+    // Lazy summarization — errors here must not block the response
+    try {
+      await triggerForDocument(documentId, currentIndex);
+    } catch (err) {
+      console.error('[documents/current] summarization error (non-fatal):', err.message);
+    }
 
     const chunk = await prisma.chunk.findFirst({
       where: { documentId, orderIndex: currentIndex },
