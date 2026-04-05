@@ -1,0 +1,62 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        Int        @id @default(autoincrement())
+  email     String     @unique
+  password  String
+  name      String?
+  createdAt DateTime   @default(now())
+  documents Document[]
+  progress  Progress[]
+}
+
+model Document {
+  id          Int       @id @default(autoincrement())
+  userId      Int
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title       String
+  filename    String
+  filepath    String
+  totalChunks Int       @default(0)
+  createdAt   DateTime  @default(now())
+  chunks      Chunk[]
+  progress    Progress?
+
+  @@index([userId])
+}
+
+model Chunk {
+  id           Int      @id @default(autoincrement())
+  documentId   Int
+  document     Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  chunkText    String   @db.Text
+  summary      String?  @db.Text
+  orderIndex   Int
+  isSummarized Boolean  @default(false)
+
+  @@index([documentId, orderIndex])
+}
+
+model Progress {
+  id           Int      @id @default(autoincrement())
+  userId       Int
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  documentId   Int      @unique
+  document     Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  currentIndex Int      @default(0)
+  // V1.5 fields (uncomment when needed):
+  // lastReadAt    DateTime?
+  // streakCount   Int       @default(0)
+  // deliveryEmail String?
+  // deliveryPhone String?
+  // scheduledTime String?   // e.g. "08:00"
+
+  @@index([userId])
+}
